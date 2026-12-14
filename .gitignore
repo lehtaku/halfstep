@@ -1,0 +1,15 @@
+# Personal Claude context docs (symlinked by sync_claude_docs.sh)
+docs/claude/
+
+# Xcode
+xcuserdata/
+DerivedData/
+build/
+*.xcuserstate
+
+# Swift Package Manager
+.build/
+.swiftpm/
+
+# macOS
+.DS_Store
