@@ -1,6 +1,6 @@
 import SwiftUI
 
-@main struct MyApp: App {
+@main struct HalfstepApp: App {
     var body: some Scene {
         MenuBarExtra("Halfstep", systemImage: "wrench.and.screwdriver") {
             ContentView()
