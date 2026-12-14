@@ -2,7 +2,7 @@ import SwiftUI
 
 @main struct MyApp: App {
     var body: some Scene {
-        WindowGroup {
+        MenuBarExtra("Halfstep", systemImage: "wrench.and.screwdriver") {
             ContentView()
         }
     }
