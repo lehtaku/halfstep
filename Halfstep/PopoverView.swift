@@ -2,6 +2,7 @@ import SwiftUI
 
 struct PopoverView: View {
     @Bindable var model: AppModel
+    @Environment(\.openSettings) private var openSettings
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -147,6 +148,10 @@ struct PopoverView: View {
         VStack(spacing: 10) {
             Divider()
             HStack {
+                Button("Settings…") {
+                    NSApp.activate()
+                    openSettings()
+                }
                 Spacer()
                 Button("Quit") { NSApp.terminate(nil) }
                     .keyboardShortcut("q")

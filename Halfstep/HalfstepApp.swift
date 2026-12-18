@@ -16,5 +16,9 @@ import SwiftUI
             }
         }
         .menuBarExtraStyle(.window)
+
+        Settings {
+            SettingsView()
+        }
     }
 }
