@@ -10,7 +10,7 @@ final class AudioGraph {
     private(set) var errorMessage: String?
     private(set) var latencyMilliseconds: Double?
 
-    var semitones: Float = 1 {
+    var semitones: Float = 0 {
         didSet {
             if let shifter { HSPitchShifterSetSemitones(shifter, semitones) }
         }
