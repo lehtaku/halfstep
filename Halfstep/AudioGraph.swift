@@ -2,24 +2,37 @@ import CoreAudio
 import Foundation
 import Observation
 
-/// Captures all system audio except Halfstep's own with a muted process tap and plays it to the
-/// default output device through a private aggregate device.
+/// Captures all system audio except Halfstep's own with a muted process tap, pitch-shifts it and
+/// plays it to the default output device through a private aggregate device.
 @Observable
 final class AudioGraph {
     private(set) var isRunning = false
     private(set) var errorMessage: String?
+    private(set) var latencyMilliseconds: Double?
+
+    var semitones: Float = 1 {
+        didSet {
+            if let shifter { HSPitchShifterSetSemitones(shifter, semitones) }
+        }
+    }
 
     @ObservationIgnored private var tapID = AudioObjectID(kAudioObjectUnknown)
     @ObservationIgnored private var aggregateDeviceID = AudioObjectID(kAudioObjectUnknown)
     @ObservationIgnored private var ioProcID: AudioDeviceIOProcID?
+    @ObservationIgnored private var shifter: OpaquePointer?
 
     func start() {
         guard !isRunning else { return }
         do {
             let tapUID = try createTap()
+            let format = try tapFormat()
+            let shifter = try createShifter(format: format)
             try createAggregateDevice(tapUID: tapUID)
             try check(
-                AudioDeviceCreateIOProcIDWithBlock(&ioProcID, aggregateDeviceID, nil, Self.passthrough),
+                AudioDeviceCreateIOProcIDWithBlock(
+                    &ioProcID, aggregateDeviceID, nil,
+                    Self.makeIOBlock(shifter: shifter, channels: format.mChannelsPerFrame)
+                ),
                 "create the IOProc"
             )
             try check(AudioDeviceStart(aggregateDeviceID, ioProcID), "start the aggregate device")
@@ -41,6 +54,11 @@ final class AudioGraph {
             AudioHardwareDestroyAggregateDevice(aggregateDeviceID)
             aggregateDeviceID = AudioObjectID(kAudioObjectUnknown)
         }
+        if let shifter {
+            HSPitchShifterDestroy(shifter)
+            self.shifter = nil
+            latencyMilliseconds = nil
+        }
         if tapID != kAudioObjectUnknown {
             AudioHardwareDestroyProcessTap(tapID)
             tapID = AudioObjectID(kAudioObjectUnknown)
@@ -56,6 +74,30 @@ final class AudioGraph {
         description.muteBehavior = .mutedWhenTapped
         try check(AudioHardwareCreateProcessTap(description, &tapID), "create the process tap")
         return description.uuid.uuidString
+    }
+
+    private func tapFormat() throws -> AudioStreamBasicDescription {
+        var address = propertyAddress(kAudioTapPropertyFormat)
+        var format = AudioStreamBasicDescription()
+        var size = UInt32(MemoryLayout<AudioStreamBasicDescription>.size)
+        try check(AudioObjectGetPropertyData(tapID, &address, 0, nil, &size, &format), "read the tap format")
+        let isFloat = format.mFormatFlags & kAudioFormatFlagIsFloat != 0
+        let isInterleaved = format.mFormatFlags & kAudioFormatFlagIsNonInterleaved == 0
+        guard format.mFormatID == kAudioFormatLinearPCM, isFloat, isInterleaved, format.mBitsPerChannel == 32 else {
+            throw AudioGraphError(errorDescription: "Unsupported tap format (flags \(format.mFormatFlags), "
+                + "\(format.mBitsPerChannel) bits, \(format.mChannelsPerFrame) channels)")
+        }
+        return format
+    }
+
+    private func createShifter(format: AudioStreamBasicDescription) throws -> OpaquePointer {
+        guard let shifter = HSPitchShifterCreate(Int32(format.mChannelsPerFrame), Float(format.mSampleRate)) else {
+            throw AudioGraphError(errorDescription: "Failed to create the pitch shifter")
+        }
+        self.shifter = shifter
+        HSPitchShifterSetSemitones(shifter, semitones)
+        latencyMilliseconds = Double(HSPitchShifterLatencySamples(shifter)) / format.mSampleRate * 1000
+        return shifter
     }
 
     private func createAggregateDevice(tapUID: String) throws {
@@ -125,26 +167,26 @@ final class AudioGraph {
         )
     }
 
-    /// Runs on the HAL's real-time IO thread: no allocation, locks or main-actor access.
-    /// Assumes the tap and the output stream share the same buffer layout (stereo float32).
-    private nonisolated static func passthrough(
-        _ now: UnsafePointer<AudioTimeStamp>,
-        _ input: UnsafePointer<AudioBufferList>,
-        _ inputTime: UnsafePointer<AudioTimeStamp>,
-        _ output: UnsafeMutablePointer<AudioBufferList>,
-        _ outputTime: UnsafePointer<AudioTimeStamp>
-    ) {
-        let inputBuffers = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input))
-        let outputBuffers = UnsafeMutableAudioBufferListPointer(output)
-        for index in 0..<outputBuffers.count {
-            guard let outputData = outputBuffers[index].mData else { continue }
-            let outputSize = Int(outputBuffers[index].mDataByteSize)
-            var copied = 0
-            if index < inputBuffers.count, let inputData = inputBuffers[index].mData {
-                copied = min(Int(inputBuffers[index].mDataByteSize), outputSize)
-                memcpy(outputData, inputData, copied)
+    /// The returned block runs on the HAL's real-time IO thread: no allocation, locks or main-actor
+    /// access. Assumes the output stream has the tap's layout (interleaved float32, same channels).
+    private nonisolated static func makeIOBlock(shifter: OpaquePointer, channels: UInt32) -> AudioDeviceIOBlock {
+        { _, input, _, output, _ in
+            let inputBuffers = UnsafeMutableAudioBufferListPointer(UnsafeMutablePointer(mutating: input))
+            let outputBuffers = UnsafeMutableAudioBufferListPointer(output)
+            for buffer in outputBuffers {
+                if let data = buffer.mData { memset(data, 0, Int(buffer.mDataByteSize)) }
             }
-            memset(outputData + copied, 0, outputSize - copied)
+            guard inputBuffers.count > 0, outputBuffers.count > 0, outputBuffers[0].mNumberChannels == channels,
+                  let inputData = inputBuffers[0].mData, let outputData = outputBuffers[0].mData
+            else { return }
+            let bytesPerFrame = UInt32(channels) * UInt32(MemoryLayout<Float>.size)
+            let frames = min(inputBuffers[0].mDataByteSize, outputBuffers[0].mDataByteSize) / bytesPerFrame
+            HSPitchShifterProcess(
+                shifter,
+                inputData.assumingMemoryBound(to: Float.self),
+                outputData.assumingMemoryBound(to: Float.self),
+                Int32(frames)
+            )
         }
     }
 }
