@@ -9,7 +9,20 @@ Early development. Nothing to install yet.
 
 ## Requirements
 - macOS 14.4 or later
-- Xcode 26 to build
+- Xcode 27 to build
+
+## Building
+Dependencies are git submodules, so clone with:
+
+```
+git clone --recursive git@github.com:lehtaku/halfstep.git
+```
+
+In an existing clone, run `git submodule update --init`.
+
+## Third-party code
+- [Signalsmith Stretch](https://github.com/Signalsmith-Audio/signalsmith-stretch) (MIT): pitch shifting
+- [Signalsmith Linear](https://github.com/Signalsmith-Audio/linear) (MIT): FFT and vector math for Stretch
 
 ## License
 MIT. See [LICENSE](LICENSE).
